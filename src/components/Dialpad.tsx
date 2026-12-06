@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { canStartAnotherCall } from "@/lib/callStart";
-import { Phone, Delete, Search, UserPlus } from "lucide-react";
+import { Phone, Delete, Search, UserPlus, PhoneOutgoing } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -17,6 +17,20 @@ import {
 } from "@/lib/deviceContacts";
 import BottomNav from "@/components/BottomNav";
 import { useLanguage } from "@/lib/i18n/context";
+import { cleanDialText, contactNameFor, loadDialHistory, type DialEntry } from "@/lib/dialHistory";
+
+/** "14:05" today, otherwise a short date. */
+function whenText(at: number): string {
+  const d = new Date(at);
+  const today = new Date();
+  return d.toDateString() === today.toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function talkTime(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`;
+}
 
 interface Props {
   open: boolean;
@@ -81,14 +95,14 @@ function playKeyTone() {
 export default function Dialpad({ open, onOpenChange, initial: init = "" }: Props) {
   const [value, setValue] = useState(init);
   const { t } = useLanguage();
-  // Where the next digit goes. The number is drawn as separate characters
-  // (not a text field), so tapping a digit moves this cursor there without
-  // the phone's keyboard popping up over the dial pad; keys then insert and
+  // Where the next digit goes. The number is a real text field with the
+  // phone's keyboard turned off (inputMode "none"): tapping puts the cursor
+  // there, a long press offers the phone's own Paste, and the keys insert and
   // backspace deletes at the cursor, so a wrong digit in the middle can be
   // fixed without clearing the number.
   const [caret, setCaret] = useState(init.length);
   const [search, setSearch] = useState("");
-  const displayRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
 
   // Load contacts once per open
@@ -115,22 +129,64 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
     });
   }, [allContacts, search]);
 
+  // Numbers called from the dial pad, newest first.
+  const recent = useMemo<(DialEntry & { name: string | null })[]>(() => {
+    if (!open) return [];
+    return loadDialHistory()
+      .slice(0, 15)
+      .map((e) => ({ ...e, name: contactNameFor(e.number) }));
+  }, [open]);
+
+  const filteredRecent = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const digits = search.replace(/[^\d]/g, "");
+    if (!q) return recent;
+    return recent.filter(
+      (e) =>
+        (e.name && e.name.toLowerCase().includes(q)) ||
+        (digits && e.number.replace(/[^\d]/g, "").includes(digits)),
+    );
+  }, [recent, search]);
+
   const e164Preview = value ? toE164(value) : null;
 
   const at = Math.min(caret, value.length);
 
-  /** Insert at the cursor and move the cursor after the insert. */
-  const insertAtCursor = (chunk: string) => {
-    setValue(value.slice(0, at) + chunk + value.slice(at));
-    setCaret(at + chunk.length);
+  /** The selected part of the number (start = end when nothing is selected). */
+  const selection = (): [number, number] => {
+    const el = inputRef.current;
+    if (el && document.activeElement === el && el.selectionStart != null && el.selectionEnd != null) {
+      return [Math.min(el.selectionStart, value.length), Math.min(el.selectionEnd, value.length)];
+    }
+    return [at, at];
   };
 
-  /** Delete the digit just before the cursor (never the whole number). */
-  const backspace = () => {
-    if (at === 0) return;
-    setValue(value.slice(0, at - 1) + value.slice(at));
-    setCaret(at - 1);
+  /** Insert at the cursor (replacing a selection) and move the cursor after it. */
+  const insertAtCursor = (chunk: string) => {
+    if (!chunk) return;
+    const [a, b] = selection();
+    setValue(value.slice(0, a) + chunk + value.slice(b));
+    setCaret(a + chunk.length);
   };
+
+  /** Delete the selection, or the digit just before the cursor (never the whole number). */
+  const backspace = () => {
+    const [a, b] = selection();
+    if (a !== b) {
+      setValue(value.slice(0, a) + value.slice(b));
+      setCaret(a);
+      return;
+    }
+    if (a === 0) return;
+    setValue(value.slice(0, a - 1) + value.slice(a));
+    setCaret(a - 1);
+  };
+
+  // Keep the field's own cursor where the keys put it.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (el && document.activeElement === el) el.setSelectionRange(at, at);
+  }, [at, value]);
 
   const press = (k: string) => {
     playKeyTone();
@@ -145,18 +201,6 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
       insertAtCursor("+");
     }
   };
-
-  /** Tap on a digit: cursor goes before or after it, whichever side was tapped. */
-  const placeCaret = (index: number, e: React.MouseEvent<HTMLSpanElement>) => {
-    e.stopPropagation();
-    const r = e.currentTarget.getBoundingClientRect();
-    setCaret(e.clientX < r.left + r.width / 2 ? index : index + 1);
-  };
-
-  // Keep the cursor in view on long numbers.
-  useEffect(() => {
-    displayRef.current?.querySelector("[data-caret]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [at, value]);
 
   // Physical keyboards (laptops): type digits, Backspace/Delete, arrows.
   useEffect(() => {
@@ -185,8 +229,21 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
         placeCall(value);
       }
     };
+    // Ctrl+V / Cmd+V on a laptop while nothing else has the focus.
+    const onPaste = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      const text = e.clipboardData?.getData("text") ?? "";
+      if (!text) return;
+      e.preventDefault();
+      insertAtCursor(cleanDialText(text));
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("paste", onPaste);
+    };
   });
 
   const placeCall = (raw: string) => {
@@ -270,6 +327,48 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
             far down when there are many contacts; the outer container above
             handles scrolling if the total content still exceeds the viewport. */}
         <div className="px-5 pb-2 flex-1 min-h-[88px] overflow-y-auto space-y-2">
+          {filteredRecent.length > 0 && (
+            <section aria-label={t("dial.recent")} data-testid="dial-recent" className="space-y-2 pb-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground px-1">
+                {t("dial.recent")}
+              </p>
+              {filteredRecent.map((e) => (
+                <div key={e.id} className="flex items-center gap-3 p-2 rounded-2xl bg-secondary/50">
+                  <span className="w-10 h-10 rounded-xl border border-border/40 bg-secondary flex items-center justify-center shrink-0 text-muted-foreground">
+                    <PhoneOutgoing className="w-4 h-4" />
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold truncate text-foreground">
+                      {e.name ?? (formatDisplay(e.number) || e.number)}
+                    </p>
+                    <p className="text-xs text-muted-foreground truncate">
+                      {[
+                        e.name ? formatDisplay(e.number) || e.number : null,
+                        e.outcome === "answered" && e.seconds
+                          ? talkTime(e.seconds)
+                          : e.outcome === "not_answered"
+                            ? t("dial.notAnswered")
+                            : e.outcome === "failed"
+                              ? t("dial.didntConnect")
+                              : null,
+                        whenText(e.at),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => placeCall(e.number)}
+                    aria-label={t("dial.callName", { name: e.name ?? e.number })}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors"
+                    style={{ backgroundColor: "hsl(var(--brand-deep))", color: "#FFFFFF" }}
+                  >
+                    <Phone className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
           {filteredContacts.length === 0 ? (
             <p className="text-xs text-muted-foreground/70 italic py-6 text-center">
               {search ? t("dial.noMatch") : t("dial.empty")}
@@ -313,29 +412,40 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
 
         {/* Number: tap a digit to put the cursor there. */}
         <div className="mx-4 mt-2 shrink-0">
-          <div
-            ref={displayRef}
-            role="textbox"
+          <input
+            ref={inputRef}
+            type="text"
+            // No phone keyboard: the dial pad below is the keyboard. The field
+            // still takes a long press, so the phone offers Paste.
+            inputMode="none"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             aria-label={t("dial.phoneNumber")}
-            aria-readonly="true"
             data-testid="dial-number"
-            onClick={() => setCaret(value.length)}
-            className="h-10 px-2 flex items-center justify-center overflow-x-auto whitespace-nowrap text-[24px] font-light tracking-wide text-foreground cursor-text select-none [scrollbar-width:none]"
-          >
-            {value.length === 0 && <DialCaret />}
-            {value.length === 0 && (
-              <span className="text-muted-foreground/60 text-xl">{t("dial.enter")}</span>
-            )}
-            {value.split("").map((ch, i) => (
-              <span key={i} className="inline-flex items-center">
-                {i === at && <DialCaret />}
-                <span onClick={(e) => placeCaret(i, e)} className="px-[1px]">
-                  {ch}
-                </span>
-              </span>
-            ))}
-            {value.length > 0 && at === value.length && <DialCaret />}
-          </div>
+            placeholder={t("dial.enter")}
+            value={value}
+            onChange={(e) => {
+              const el = e.currentTarget;
+              const cleaned = cleanDialText(el.value);
+              setValue(cleaned);
+              setCaret(cleaned === el.value ? (el.selectionStart ?? cleaned.length) : cleaned.length);
+            }}
+            onPaste={(e) => {
+              const text = e.clipboardData?.getData("text") ?? "";
+              if (!text) return;
+              e.preventDefault();
+              insertAtCursor(cleanDialText(text));
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? value.length)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && value) {
+                e.preventDefault();
+                placeCall(value);
+              }
+            }}
+            className="w-full h-10 px-2 bg-transparent border-0 outline-none text-center text-[24px] font-light tracking-wide text-foreground caret-primary placeholder:text-muted-foreground/60 placeholder:text-xl"
+          />
 
           {/* Live formatted preview */}
           <div className="h-4 text-xs text-muted-foreground text-center truncate">
@@ -354,6 +464,8 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
             {KEYS.map((k) => (
               <button
                 key={k.d}
+                // Keep the cursor in the number while tapping keys.
+                onPointerDown={(e) => e.preventDefault()}
                 onClick={() => press(k.d)}
                 onContextMenu={(e) => {
                   if (k.d === "0") {
@@ -385,8 +497,9 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
             </button>
             <button
               aria-label={t("dial.backspace")}
+              onPointerDown={(e) => e.preventDefault()}
               onClick={backspace}
-              disabled={at === 0}
+              disabled={value.length === 0}
               className="h-11 rounded-xl flex items-center justify-center text-foreground hover:bg-secondary active:bg-secondary disabled:opacity-30"
             >
               <Delete className="w-5 h-5" />
@@ -400,16 +513,5 @@ export default function Dialpad({ open, onOpenChange, initial: init = "" }: Prop
         <BottomNav active="calls" onBeforeNavigate={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** Blinking cursor in the dialled number. */
-function DialCaret() {
-  return (
-    <span
-      data-caret
-      aria-hidden
-      className="inline-block w-[2px] h-6 mx-[1px] bg-primary rounded-full animate-[dial-caret_1s_steps(1)_infinite]"
-    />
   );
 }

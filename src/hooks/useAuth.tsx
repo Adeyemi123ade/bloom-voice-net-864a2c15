@@ -6,6 +6,7 @@ import { clearSafetyCache } from "@/lib/safety";
 import { clearMatchCaches } from "@/lib/contactMatchCache";
 import { clearContactsCache, isNativePlatform } from "@/lib/deviceContacts";
 import { keepSameUser } from "@/lib/sameUser";
+import { clearDialHistory } from "@/lib/dialHistory";
 
 interface AuthState {
   session: Session | null;
@@ -53,6 +54,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // On the website the saved contacts came from this person's Google
         // account; on Android they are the phone's own and stay.
         if (!isNativePlatform()) clearContactsCache();
+        // Numbers this person called from the dial pad.
+        clearDialHistory();
         try {
           localStorage.removeItem("chichat:acceptedChats");
         } catch {

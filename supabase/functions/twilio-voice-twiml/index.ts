@@ -25,6 +25,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.95.0";
 import { beginPaidCall, isAllowedNumber, normaliseNumber } from "../_shared/paidCallRules.ts";
+import { candidateUrls, isSignedByTwilio, publicFunctionUrl } from "../_shared/twilioSignature.ts";
 
 // Paid-call limits: only allowed countries (checked here), then the
 // person's plan, dial pad switch, new account wait, one call at a time,
@@ -50,52 +51,16 @@ function sayAndHangUp(text: string): Response {
   );
 }
 
-/** The address Twilio should call back, without any query string. */
+const FUNCTION_NAME = "twilio-voice-twiml";
+
+/** The public address Twilio should call back, without any query string. */
 function baseUrl(req: Request): string {
-  const configured = Deno.env.get("TWILIO_VOICE_TWIML_URL")?.trim();
-  if (configured) return configured;
-  const u = new URL(req.url);
-  return `${u.origin}${u.pathname}`;
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return mismatch === 0;
-}
-
-// Twilio's request-signing algorithm: Base64(HMAC-SHA1(authToken, url + sorted POST params)).
-// https://www.twilio.com/docs/usage/security#validating-requests
-async function isValidTwilioRequest(
-  req: Request,
-  authToken: string,
-  params: Record<string, string>,
-): Promise<boolean> {
-  const signature = req.headers.get("X-Twilio-Signature");
-  if (!signature) return false;
-
-  // Twilio signs the exact URL it called, query string included (the end of
-  // call report below carries ?event=done&id=...).
-  const configured = Deno.env.get("TWILIO_VOICE_TWIML_URL")?.trim();
-  const url = configured ? configured + new URL(req.url).search : req.url;
-
-  let data = url;
-  for (const key of Object.keys(params).sort()) {
-    data += key + params[key];
-  }
-
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(authToken),
-    { name: "HMAC", hash: "SHA-1" },
-    false,
-    ["sign"],
+  return publicFunctionUrl(
+    req.url,
+    FUNCTION_NAME,
+    Deno.env.get("TWILIO_VOICE_TWIML_URL"),
+    Deno.env.get("SUPABASE_URL"),
   );
-  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  const expected = btoa(String.fromCharCode(...new Uint8Array(sigBuf)));
-
-  return timingSafeEqual(expected, signature);
 }
 
 Deno.serve(async (req) => {
@@ -125,8 +90,16 @@ Deno.serve(async (req) => {
     const params: Record<string, string> = {};
     for (const [k, v] of form.entries()) params[k] = String(v);
 
-    if (!(await isValidTwilioRequest(req, authToken, params))) {
-      console.error("twilio-voice-twiml: invalid X-Twilio-Signature, rejecting request");
+    const urls = candidateUrls(
+      req.url,
+      FUNCTION_NAME,
+      Deno.env.get("TWILIO_VOICE_TWIML_URL"),
+      Deno.env.get("SUPABASE_URL"),
+    );
+    if (!(await isSignedByTwilio(req.headers.get("X-Twilio-Signature"), authToken, urls, params))) {
+      // No address matched: usually TWILIO_AUTH_TOKEN is not this account's
+      // current Auth Token, or the TwiML App's Voice URL is another address.
+      console.error("twilio-voice-twiml: invalid X-Twilio-Signature, rejecting request. Tried:", urls.join(" | "));
       return new Response("Invalid signature", { status: 403 });
     }
 
