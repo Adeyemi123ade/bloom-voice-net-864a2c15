@@ -94,7 +94,7 @@ Local run: `npm install`, `npm run dev` (http://localhost:8080). Tests:
 These live in dashboards. Check them before each tester round:
 
 - Supabase: every migration up to the latest applied; deployed functions match the repo; secrets set (see `docs/SECRETS.md`).
-- Twilio: still a trial account (dial pad reaches verified numbers only); Geo Permissions only Nigeria and UAE; usage alerts.
+- Twilio: upgraded to a paid account on 2026-12-06 ($20 credit); Geo Permissions only Nigeria and UAE; usage alerts; TwiML App Voice URL is the twilio-voice-twiml address, POST.
 - Agora: project in secure mode, data center Germany.
 - Vercel: production tracks main; `VITE_CALL_ENGINE` not set (Agora).
 - Firebase: `google-services.json` on the build laptop matches the project.

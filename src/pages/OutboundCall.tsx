@@ -13,6 +13,11 @@ import { loadManualContacts, loadCachedContacts } from "@/lib/deviceContacts";
 import { startCallForegroundService, stopCallForegroundService } from "@/lib/nativeCalls";
 import { isOffline, useIsOnline } from "@/lib/network";
 import { isCallableNumber, isPaidCallBlock, paidCallMessage, type PaidCallBlock } from "@/lib/paidCallRules";
+import { addDialEntry, contactNameFor, finishDialEntry } from "@/lib/dialHistory";
+
+/** How long the ended screen stays before going back by itself. */
+const LEAVE_AFTER_END_MS = 2000;
+const LEAVE_AFTER_FAIL_MS = 4000;
 
 const callFailedText = () => tNow("oc.failed");
 
@@ -43,9 +48,13 @@ export default function OutboundCall() {
   const tickRef = useRef<number | null>(null);
   const dialedRef = useRef(false);
   const endedRef = useRef(false);
+  // The Recent list entry for this call, and when it was answered.
+  const entryRef = useRef<string | null>(null);
+  const answeredAtRef = useRef<number | null>(null);
 
   const e164 = number ? toE164(decodeURIComponent(number)) ?? decodeURIComponent(number) : "";
   const display = e164 ? formatDisplay(e164) : "";
+  const contactName = e164 ? contactNameFor(e164) : null;
 
   const isKnown = (() => {
     if (!e164) return true;
@@ -54,8 +63,8 @@ export default function OutboundCall() {
   })();
 
   useEffect(() => {
-    document.title = `${tNow("oc.pageTitle", { name: display })} — Chichat`;
-  }, [display]);
+    document.title = `${tNow("oc.pageTitle", { name: contactName ?? display })} — Chichat`;
+  }, [display, contactName]);
 
   useEffect(() => {
     if (!loading && !user) navigate("/login");
@@ -68,6 +77,8 @@ export default function OutboundCall() {
     if (dialedRef.current) return;
     dialedRef.current = true;
     let cancelled = false;
+    // Every number dialled goes on the Recent list, even if the call is refused.
+    entryRef.current = addDialEntry(e164);
 
     const refuse = (reason: PaidCallBlock, dailyMinutes?: number | null) => {
       setErrorMsg(paidCallMessage(reason, dailyMinutes));
@@ -129,6 +140,7 @@ export default function OutboundCall() {
         setStatus("ringing");
 
         call.on("accept", () => {
+          answeredAtRef.current = Date.now();
           setStatus("connected");
           tickRef.current = window.setInterval(
             () => setSeconds((s) => s + 1),
@@ -188,6 +200,14 @@ export default function OutboundCall() {
     if (endedRef.current) return;
     endedRef.current = true;
     cleanup();
+    if (entryRef.current) {
+      const answeredAt = answeredAtRef.current;
+      finishDialEntry(
+        entryRef.current,
+        answeredAt ? "answered" : s === "failed" ? "failed" : "not_answered",
+        answeredAt ? Math.round((Date.now() - answeredAt) / 1000) : undefined,
+      );
+    }
     setStatus(s);
     if (s === "failed" && seconds < 3 && errorMsgRef.current == null) {
       setErrorMsg(callFailedText());
@@ -195,6 +215,28 @@ export default function OutboundCall() {
     // Do NOT auto-prompt to save the number after a call ends.
     // The user can tap the "Save contact" button if they want to.
   };
+
+  // Safety net: if Twilio hung up but the hang-up event was missed, the
+  // call is "closed"; end the screen then too.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (endedRef.current) return;
+      const c = callRef.current as (Call & { status?: () => string }) | null;
+      if (c?.status?.() === "closed") endLocally("ended");
+    }, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When the call is over, show how it ended briefly, then go back by itself.
+  useEffect(() => {
+    if ((status !== "ended" && status !== "failed") || askSave) return;
+    const id = window.setTimeout(
+      () => navigate("/home", { replace: true }),
+      status === "failed" ? LEAVE_AFTER_FAIL_MS : LEAVE_AFTER_END_MS,
+    );
+    return () => clearTimeout(id);
+  }, [status, askSave, navigate]);
 
   const hangUp = () => {
     endLocally("ended");
@@ -238,7 +280,10 @@ export default function OutboundCall() {
           </div>
           <div>
             <p className="text-xs text-muted-foreground">{tNow("ch.calling")}</p>
-            <p className="text-lg font-semibold mt-1">{display || "Unknown"}</p>
+            <p className="text-lg font-semibold mt-1" data-testid="oc-name">{contactName ?? (display || "Unknown")}</p>
+            {contactName && display && (
+              <p className="text-sm text-muted-foreground" data-testid="oc-number">{display}</p>
+            )}
             <p className="text-xs text-muted-foreground mt-2">{statusText}</p>
           </div>
         </div>
