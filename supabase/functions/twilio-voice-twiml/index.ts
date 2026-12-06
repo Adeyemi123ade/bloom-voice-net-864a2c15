@@ -44,6 +44,13 @@ function escapeXml(s: string) {
   );
 }
 
+// What a caller hears when the call can't go ahead for a reason that is ours,
+// not theirs. Callers only ever hear plain words: never an error code, a
+// setting's name or Twilio's own "application error" message (Twilio plays
+// that whenever this function answers with an error status, so every answer
+// below is a normal 200 with spoken words). The real reason goes to the logs.
+const SORRY = "Sorry, this call can't be made right now. Please try again later.";
+
 function sayAndHangUp(text: string): Response {
   return new Response(
     `<?xml version="1.0" encoding="UTF-8"?><Response><Say>${escapeXml(text)}</Say><Hangup/></Response>`,
@@ -69,21 +76,20 @@ Deno.serve(async (req) => {
   try {
     const callerId = Deno.env.get("TWILIO_PHONE_NUMBER")?.trim();
     if (!callerId) {
-      return new Response(
-        `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Caller ID not configured.</Say></Response>`,
-        { headers: { "Content-Type": "text/xml" }, status: 200 },
-      );
+      console.error("twilio-voice-twiml: TWILIO_PHONE_NUMBER not configured");
+      return sayAndHangUp(SORRY);
     }
 
     const authToken = Deno.env.get("TWILIO_AUTH_TOKEN")?.trim();
     if (!authToken) {
       console.error("twilio-voice-twiml: TWILIO_AUTH_TOKEN not configured, rejecting request");
-      return new Response("Server misconfigured", { status: 500 });
+      return sayAndHangUp(SORRY);
     }
 
     const ct = req.headers.get("content-type") ?? "";
     if (!ct.includes("application/x-www-form-urlencoded")) {
-      return new Response("Unsupported content type", { status: 400 });
+      console.error("twilio-voice-twiml: unexpected content type", ct);
+      return sayAndHangUp(SORRY);
     }
 
     const form = await req.formData();
@@ -100,7 +106,8 @@ Deno.serve(async (req) => {
       // No address matched: usually TWILIO_AUTH_TOKEN is not this account's
       // current Auth Token, or the TwiML App's Voice URL is another address.
       console.error("twilio-voice-twiml: invalid X-Twilio-Signature, rejecting request. Tried:", urls.join(" | "));
-      return new Response("Invalid signature", { status: 403 });
+      // Nothing is dialled; the request gets the same plain sentence.
+      return sayAndHangUp(SORRY);
     }
 
     const admin = createClient(
@@ -136,7 +143,7 @@ Deno.serve(async (req) => {
     const userId = from.startsWith("client:") ? from.slice("client:".length) : "";
     if (!/^[0-9a-f-]{36}$/i.test(userId)) {
       console.error("twilio-voice-twiml: unknown caller", from);
-      return sayAndHangUp("This call cannot be made.");
+      return sayAndHangUp(SORRY);
     }
 
     const to = normaliseNumber(params["To"] ?? "");
@@ -157,9 +164,9 @@ Deno.serve(async (req) => {
           return sayAndHangUp("You are already on a phone call.");
         case "error":
           // Fail closed: if the call can't be counted, it isn't placed.
-          return sayAndHangUp("This call cannot be made right now. Please try again.");
+          return sayAndHangUp(SORRY);
         default:
-          return sayAndHangUp("This call can't be made.");
+          return sayAndHangUp(SORRY);
       }
     }
     const limit = decision.seconds;
@@ -180,9 +187,6 @@ Deno.serve(async (req) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "error";
     console.error("twilio-voice-twiml error:", msg);
-    return new Response(
-      `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Server error.</Say></Response>`,
-      { headers: { "Content-Type": "text/xml" }, status: 200 },
-    );
+    return sayAndHangUp(SORRY);
   }
 });
