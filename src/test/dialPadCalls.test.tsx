@@ -229,3 +229,17 @@ describe("Phone call screen", () => {
     expect(screen.getByText("HOME")).toBeInTheDocument();
   });
 });
+
+describe("What a caller hears", () => {
+  it("only plain sentences, never technical words or an error status", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const src = readFileSync(resolve(__dirname, "../../supabase/functions/twilio-voice-twiml/index.ts"), "utf8");
+    const spoken = [...src.matchAll(/sayAndHangUp\("([^"]+)"\)/g), ...src.matchAll(/const SORRY = "([^"]+)"/g)].map((m) => m[1]);
+    expect(spoken.length).toBeGreaterThan(4);
+    for (const s of spoken) expect(s).not.toMatch(/server|config|signature|token|twilio|error|invalid|sid/i);
+    // An error status makes Twilio play its own "application error" message.
+    expect(src).not.toMatch(/status:\s*[45]\d\d/);
+    expect(src).not.toMatch(/<Say>(?!\$\{)/); // every <Say> goes through sayAndHangUp
+  });
+});
