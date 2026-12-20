@@ -340,16 +340,18 @@ describe("loudspeaker", () => {
     expect(screen.queryByLabelText(/Speaker (on|off)/)).toBeNull();
   });
 
-  it("Android: voice call on the earpiece; the button switches the real route and shows what Android reports", async () => {
+  it("Android: voice call on the loudspeaker; the button switches the real route and shows what Android reports", async () => {
     w.native = true;
     await startCall();
-    await waitFor(() => expect(screen.getByLabelText("Speaker off")).toBeInTheDocument());
-    fireEvent.click(screen.getByLabelText("Speaker off"));
     await waitFor(() => expect(screen.getByLabelText("Speaker on")).toBeInTheDocument());
-    expect(w.setSpeakerCalls).toEqual([true]);
+    expect(w.setSpeakerCalls).toContain(true);
+    expect(w.setSpeakerCalls).not.toContain(false);
     fireEvent.click(screen.getByLabelText("Speaker on"));
     await waitFor(() => expect(screen.getByLabelText("Speaker off")).toBeInTheDocument());
-    expect(w.setSpeakerCalls).toEqual([true, false]);
+    expect(w.setSpeakerCalls.at(-1)).toBe(false);
+    fireEvent.click(screen.getByLabelText("Speaker off"));
+    await waitFor(() => expect(screen.getByLabelText("Speaker on")).toBeInTheDocument());
+    expect(w.setSpeakerCalls.at(-1)).toBe(true);
   });
 
   it("Android: switching to video turns the loudspeaker on, but not with a headset in", async () => {
@@ -376,7 +378,6 @@ describe("loudspeaker", () => {
   it("Android: headset plugged in during the call: the button follows the real route", async () => {
     w.native = true;
     await startCall();
-    fireEvent.click(await screen.findByLabelText("Speaker off"));
     await waitFor(() => expect(screen.getByLabelText("Speaker on")).toBeInTheDocument());
     await act(async () => { w.routeListener?.({ speaker: false, headset: true, bluetooth: false, inCall: true }); });
     expect(screen.getByLabelText("Speaker off")).toBeInTheDocument();

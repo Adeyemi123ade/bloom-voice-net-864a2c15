@@ -48,7 +48,7 @@ vi.mock("@/hooks/useAuth", () => {
   return { useAuth: () => auth };
 });
 vi.mock("@/components/MobileFrame", () => ({ default: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
-vi.mock("@/lib/nativeCalls", () => ({ startCallForegroundService: async () => {}, stopCallForegroundService: async () => {} }));
+vi.mock("@/lib/nativeCalls", () => ({ startCallForegroundService: async () => {}, stopCallForegroundService: async () => {}, isAndroidNative: () => false }));
 vi.mock("@/components/BottomNav", () => ({ default: () => null }));
 
 import OutboundCall from "@/pages/OutboundCall";
