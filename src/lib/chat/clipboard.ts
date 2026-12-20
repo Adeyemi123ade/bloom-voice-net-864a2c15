@@ -12,7 +12,7 @@ import { tNow } from "@/lib/i18n/language";
 // text itself for text messages, a short label for media, and for photos the
 // image itself where the browser allows it.
 import { getSignedChatMediaUrl } from "@/lib/signedMedia";
-import { parseFileMessage } from "@/components/chat/AttachmentBubble";
+import { parseFileMessage } from "@/lib/chat/fileMessage";
 import { VOICE_PREFIX } from "@/lib/chat/format";
 import { messageKind, stripQuotedReply, type MessageKind } from "@/lib/chat/messageKinds";
 

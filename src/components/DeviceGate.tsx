@@ -199,6 +199,11 @@ export default function DeviceGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/** Shown for the moment a screen takes to load the first time it's opened. */
+export function PageLoading() {
+  return <LoadingShell label={tNow("common.loading")} />;
+}
+
 function LoadingShell({ label }: { label: string }) {
   // Intentionally minimal — no spinner. Spinners advertise latency and feel
   // janky on a chat app's cold-start. A quietly pulsing label is enough

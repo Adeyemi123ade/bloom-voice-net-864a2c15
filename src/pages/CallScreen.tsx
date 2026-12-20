@@ -215,6 +215,7 @@ export default function CallSession({
     // to set "Connecting" again after the call had connected, and nothing
     // ever set it back (the other person had already arrived).
     if (nextStatus === "accepted" && statusRef.current === "ringing" && !connectedRef.current) {
+      markCall(callId, "answered");
       // Usually the caller is already in the call (joined while ringing):
       // just wait for the other person to arrive. Otherwise join now.
       const room = roomRef.current;
