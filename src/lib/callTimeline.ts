@@ -1,6 +1,6 @@
 // How long each step of a call takes on this phone, from the tap. Logged to
-// the console ("[call-timing]") and kept for the last call so the Call setup
-// page can show it: real numbers from a real phone instead of guesses.
+// the console ("[call-timing]") and kept for the last call so Settings > App
+// settings can show it: real numbers from a real phone instead of guesses.
 
 export type CallStage =
   | "tap" // Call or Accept tapped
@@ -10,6 +10,7 @@ export type CallStage =
   | "push" // ring push sent
   | "room" // call room ready
   | "token" // permission to join the call received
+  | "answered" // (calling side) the other person tapped Accept
   | "joined" // this phone joined the call
   | "connected"; // both people are on the call
 

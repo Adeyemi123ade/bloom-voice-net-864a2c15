@@ -42,6 +42,20 @@ export default defineConfig(() => ({
     __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
   plugins: [react(), versionFile()],
+  build: {
+    rolldownOptions: {
+      output: {
+        // Libraries that rarely change get files of their own, so a new
+        // version of ChiChat only re-downloads ChiChat's own code.
+        codeSplitting: {
+          groups: [
+            { name: "lib-react", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ },
+            { name: "lib-supabase", test: /node_modules[\\/]@supabase[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

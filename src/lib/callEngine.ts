@@ -1,4 +1,4 @@
-import { connect, type LocalAudioTrack, type LocalVideoTrack, type Room } from "twilio-video";
+import type { LocalAudioTrack, LocalVideoTrack, Room } from "twilio-video";
 
 // Which service carries the sound and picture of in-app calls.
 //
@@ -70,5 +70,6 @@ export async function connectCall(
     return connectAgoraRoom(roomName, pass, tracks, renewPass) as unknown as Room;
   }
   if (typeof pass !== "string") throw new Error("Wrong call pass");
+  const { connect } = await import("twilio-video");
   return connect(pass, { name: roomName, tracks, dominantSpeaker: false });
 }

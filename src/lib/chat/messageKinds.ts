@@ -3,7 +3,7 @@
 // prefixed strings ("[voice]<url>", "[file]<url>|...", "[call]voice|ended|29"),
 // and those raw strings must never reach the screen.
 import { CALL_PREFIX, VOICE_PREFIX } from "@/lib/chat/format";
-import { FILE_PREFIX, parseFileMessage } from "@/components/chat/AttachmentBubble";
+import { FILE_PREFIX, parseFileMessage } from "@/lib/chat/fileMessage";
 import { tNow } from "@/lib/i18n/language";
 
 export type MessageKind = "text" | "voice" | "image" | "video" | "document" | "call";

@@ -2,10 +2,11 @@ import { useEffect } from "react";
 import { ArrowLeft } from "lucide-react";
 import MobileFrame from "@/components/MobileFrame";
 import AppSwitchList from "@/components/AppSwitchList";
+import LastCallTiming from "@/components/LastCallTiming";
 import { useBackNavigation } from "@/hooks/useBackNavigation";
 import { useLanguage } from "@/lib/i18n/context";
 
-/** Settings > App settings: one switch per item, nothing else. */
+/** Settings > App settings: one switch per item, and how long the last call took to connect. */
 export default function AppSettings() {
   const { showBackArrow, goBack } = useBackNavigation("/settings");
   const { t } = useLanguage();
@@ -32,6 +33,7 @@ export default function AppSettings() {
 
         <div className="px-4 py-4">
           <AppSwitchList />
+          <LastCallTiming />
         </div>
       </div>
     </MobileFrame>

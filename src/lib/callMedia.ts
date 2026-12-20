@@ -1,5 +1,5 @@
 import { tNow } from "@/lib/i18n/language";
-import { LocalAudioTrack, LocalVideoTrack } from "twilio-video";
+import type { LocalAudioTrack, LocalVideoTrack } from "twilio-video";
 import { isLikelyInAppBrowser } from "@/lib/micPermission";
 
 type PreparedCallMedia = {
@@ -56,11 +56,16 @@ export async function prepareCallMedia(isVideo: boolean) {
     throw new Error("Media devices are not supported in this browser.");
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia(
-    isVideo
-      ? { audio: true, video: { facingMode: "user", width: { ideal: 640 } } }
-      : { audio: true, video: false },
-  );
+  // The call library isn't part of the app's first download; it loads while
+  // the phone switches the microphone on, so this doesn't take any longer.
+  const [stream, twilio] = await Promise.all([
+    navigator.mediaDevices.getUserMedia(
+      isVideo
+        ? { audio: true, video: { facingMode: "user", width: { ideal: 640 } } }
+        : { audio: true, video: false },
+    ),
+    import("twilio-video"),
+  ]);
 
   try {
     const rawAudioTrack = stream.getAudioTracks()[0];
@@ -71,8 +76,8 @@ export async function prepareCallMedia(isVideo: boolean) {
 
     preparedCallMedia = {
       stream,
-      audioTrack: new LocalAudioTrack(rawAudioTrack),
-      videoTrack: rawVideoTrack ? new LocalVideoTrack(rawVideoTrack) : null,
+      audioTrack: new twilio.LocalAudioTrack(rawAudioTrack),
+      videoTrack: rawVideoTrack ? new twilio.LocalVideoTrack(rawVideoTrack) : null,
     };
 
     return preparedCallMedia;
