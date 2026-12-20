@@ -137,8 +137,8 @@ export default function CallSession({
   const callsSnap = useCalls();
   const [videoEnabled, setVideoEnabled] = useState(initialIsVideo);
   // Shows the route actually in use (read back from Android), never just the
-  // last tap. Video calls start on the loudspeaker, voice calls on the earpiece.
-  const [speakerOn, setSpeakerOn] = useState(initialIsVideo);
+  // last tap. Calls start on the loudspeaker (unless a headset is in use).
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(initialSpeakerSupport);
   // Set once the person chooses: kept across reconnects and the switch to video.
   const speakerChoiceRef = useRef<boolean | null>(null);
@@ -918,6 +918,9 @@ export default function CallSession({
       // Twilio starts capturing/publishing WebRTC tracks. Starting this only
       // after "connected" can leave both sides with silent call media.
       await startCallForegroundService();
+      // Call mode starts on the earpiece: put the sound back on the
+      // loudspeaker straight away, so the ringing tone stays loud.
+      keepCallAudioRoute();
 
       const reuse = (t: LocalAudioTrack | LocalVideoTrack | null) =>
         t && !(t as unknown as { isStopped?: boolean }).isStopped ? t : null;
@@ -1023,7 +1026,7 @@ export default function CallSession({
       // Make sure audio element is unmuted + ready.
       void tryPlayRemoteAudio();
       // Loudspeaker or earpiece, now that Android is in call mode.
-      void applyCallAudioRoute(isVideoRef.current);
+      void applyCallAudioRoute();
       return true;
     } catch (err) {
       if (opts.early) {
@@ -1091,15 +1094,15 @@ export default function CallSession({
 
   /**
    * Puts call audio where it should be: the person's own choice if they made
-   * one, otherwise loudspeaker for video and earpiece for voice. A connected
-   * headset or Bluetooth device always wins over the loudspeaker default.
+   * one, otherwise the loudspeaker (voice and video). A connected headset or
+   * Bluetooth device always wins over the loudspeaker default.
    */
-  const applyCallAudioRoute = async (video: boolean) => {
-    if (speakerSupport === "none") return;
+  const applyCallAudioRoute = async () => {
+    if (speakerSupport === "none" || endedRef.current) return;
     try {
       const route = await getAudioRoute();
       const personal = route.headset || route.bluetooth;
-      const want = speakerChoiceRef.current ?? (video && !personal);
+      const want = speakerChoiceRef.current ?? !personal;
       const now = route.speaker === want ? route : await setLoudspeaker(want);
       if (!endedRef.current) setSpeakerOn(now.speaker);
     } catch (e) {
@@ -1111,6 +1114,15 @@ export default function CallSession({
         console.warn("[call] audio route", e);
       }
     }
+  };
+
+  /**
+   * Android may switch call mode on a moment after it is asked to, back on
+   * the earpiece: set the route now and once more shortly after.
+   */
+  const keepCallAudioRoute = () => {
+    void applyCallAudioRoute();
+    window.setTimeout(() => void applyCallAudioRoute(), 700);
   };
 
   const toggleSpeaker = async () => {
@@ -1294,8 +1306,8 @@ export default function CallSession({
       setVideoEnabled(true);
       videoEnabledRef.current = true;
       setFacingMode("user");
-      // Video calls go to the loudspeaker, unless a headset is in use.
-      void applyCallAudioRoute(true);
+      // Loudspeaker, unless a headset is in use or the person chose otherwise.
+      void applyCallAudioRoute();
     } catch (err) {
       toast({
         title: tNow("cs.cantSwitchVideo"),

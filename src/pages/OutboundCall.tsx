@@ -3,7 +3,7 @@ import { tNow } from "@/lib/i18n/language";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Device, Call } from "@twilio/voice-sdk";
-import { Mic, MicOff, PhoneOff, Phone, UserPlus } from "lucide-react";
+import { Mic, MicOff, PhoneOff, Phone, UserPlus, Volume2, VolumeX } from "lucide-react";
 import MobileFrame from "@/components/MobileFrame";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
@@ -12,6 +12,15 @@ import SaveContactDialog from "@/components/SaveContactDialog";
 import { loadManualContacts, loadCachedContacts } from "@/lib/deviceContacts";
 import { startCallForegroundService, stopCallForegroundService } from "@/lib/nativeCalls";
 import { isOffline, useIsOnline } from "@/lib/network";
+import {
+  getAudioRoute,
+  initialSpeakerSupport,
+  onAudioRouteChange,
+  setLoudspeaker,
+  SpeakerUnsupportedError,
+  type SpeakerSupport,
+} from "@/lib/audioRoute";
+import { toast } from "@/hooks/use-toast";
 import { isCallableNumber, isPaidCallBlock, paidCallMessage, type PaidCallBlock } from "@/lib/paidCallRules";
 import { addDialEntry, contactNameFor, finishDialEntry } from "@/lib/dialHistory";
 
@@ -32,6 +41,12 @@ export default function OutboundCall() {
   const [poorNetwork, setPoorNetwork] = useState(false);
   const online = useIsOnline();
   const [muted, setMuted] = useState(false);
+  // Shows where the sound really is (read back from Android). Calls start on
+  // the loudspeaker, unless a headset or Bluetooth device is in use.
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(initialSpeakerSupport);
+  // Set once the person taps the speaker button: kept for the rest of the call.
+  const speakerChoiceRef = useRef<boolean | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [errorMsg, setErrorMsgState] = useState<string | null>(null);
   // Kept in a ref too: endLocally runs in the same tick as setErrorMsg, so it
@@ -134,14 +149,21 @@ export default function OutboundCall() {
         // audio session is already in MODE_IN_COMMUNICATION when WebRTC
         // begins streaming. Without this, both ends hear silence.
         await startCallForegroundService();
+        // Call mode starts on the earpiece: loudspeaker straight away, so the
+        // ringing is heard, and once more in case Android was a moment late.
+        void applyAudioRoute();
+        window.setTimeout(() => void applyAudioRoute(), 700);
 
         const call = await device.connect({ params: { To: e164 } });
         callRef.current = call;
         setStatus("ringing");
+        // The mute button follows what the call really does.
+        call.on("mute", (isMuted: boolean) => setMuted(isMuted));
 
         call.on("accept", () => {
           answeredAtRef.current = Date.now();
           setStatus("connected");
+          void applyAudioRoute();
           tickRef.current = window.setInterval(
             () => setSeconds((s) => s + 1),
             1000,
@@ -248,8 +270,68 @@ export default function OutboundCall() {
     if (!c) return;
     const next = !muted;
     c.mute(next);
+    // Also switch the microphone itself, so the other person surely stops
+    // (or starts) hearing this phone.
+    try {
+      c.getLocalStream?.()?.getAudioTracks().forEach((t) => {
+        t.enabled = !next;
+      });
+    } catch {
+      /* the call's own mute still applies */
+    }
     setMuted(next);
   };
+
+  /** Loudspeaker unless the person chose otherwise or a headset is in use. */
+  const applyAudioRoute = async () => {
+    if (speakerSupport === "none" || endedRef.current) return;
+    try {
+      const route = await getAudioRoute();
+      const want = speakerChoiceRef.current ?? !(route.headset || route.bluetooth);
+      const now = route.speaker === want ? route : await setLoudspeaker(want);
+      if (!endedRef.current) setSpeakerOn(now.speaker);
+    } catch (e) {
+      if (e instanceof SpeakerUnsupportedError) {
+        setSpeakerSupport("update");
+        setSpeakerOn(false);
+      } else {
+        console.warn("[dial] audio route", e);
+      }
+    }
+  };
+
+  const toggleSpeaker = async () => {
+    if (speakerSupport === "update") {
+      toast({ title: tNow("cs.speakerNeedsUpdate") });
+      return;
+    }
+    if (speakerSupport !== "native") return;
+    const want = !speakerOn;
+    speakerChoiceRef.current = want;
+    try {
+      const route = await setLoudspeaker(want);
+      setSpeakerOn(route.speaker);
+    } catch (e) {
+      if (e instanceof SpeakerUnsupportedError) {
+        setSpeakerSupport("update");
+        setSpeakerOn(false);
+        toast({ title: tNow("cs.speakerNeedsUpdate") });
+      } else {
+        console.warn("[dial] audio route", e);
+        void getAudioRoute().then((r) => setSpeakerOn(r.speaker)).catch(() => {});
+      }
+    }
+  };
+
+  // Headset or Bluetooth plugged in or out: the button follows the real route.
+  useEffect(() => {
+    if (speakerSupport !== "native") return;
+    return onAudioRouteChange((route) => {
+      if (!endedRef.current && route.inCall !== false) setSpeakerOn(route.speaker);
+    });
+  }, [speakerSupport]);
+
+  const inCall = status === "ringing" || status === "connected";
 
   const dur = `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`;
 
@@ -291,7 +373,7 @@ export default function OutboundCall() {
         <div className="px-6 pb-8 flex items-center justify-center gap-6">
           <button
             onClick={toggleMute}
-            disabled={status !== "connected"}
+            disabled={!inCall}
             aria-label={muted ? tNow("cc.unmute") : tNow("cc.mute")}
             className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
               muted ? "bg-foreground text-background" : "bg-secondary text-foreground"
@@ -299,6 +381,21 @@ export default function OutboundCall() {
           >
             {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
+
+          {speakerSupport !== "none" && (
+            <button
+              onClick={toggleSpeaker}
+              disabled={!inCall}
+              data-testid="oc-speaker"
+              aria-label={speakerOn ? tNow("cc.speakerOn") : tNow("cc.speakerOff")}
+              title={speakerOn ? tNow("cc.loudspeaker") : tNow("cc.earpiece")}
+              className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
+                speakerOn ? "bg-primary text-primary-foreground" : "bg-secondary text-foreground"
+              }`}
+            >
+              {speakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+            </button>
+          )}
 
           {status === "ended" || status === "failed" ? (
             <button
